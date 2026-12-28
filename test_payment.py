@@ -70,5 +70,50 @@ class PaymentTest(unittest.TestCase):
         self.assert_rejected(self.service.approve(pending.approval_id), "over_total_limit")
 
 
+
+class OrderTest(unittest.TestCase):
+    def setUp(self):
+        policy = Policy(frozenset({"shop"}), 50_000, 100_000, 3, 30_000, 100, require_order=True)
+        self.service = PaymentService(1_000_000, policy, Clock())
+
+    def assert_rejected(self, result, reason):
+        self.assertEqual((result.status, result.reason), ("rejected", reason))
+
+    def test_order_paid_only_once(self):
+        order = self.service.create_order("shop", 10_000)
+        self.assertEqual(self.service.pay("a", "shop", 10_000, order).status, "paid")
+        self.assert_rejected(self.service.pay("b", "shop", 10_000, order), "order_already_paid")
+        self.assertEqual(self.service.ledger, [("shop", 10_000)])
+
+    def test_missing_or_unknown_order(self):
+        self.assert_rejected(self.service.pay("a", "shop", 10_000), "unknown_order")
+        self.assert_rejected(self.service.pay("b", "shop", 10_000, "fake"), "unknown_order")
+
+    def test_amount_must_match_order(self):
+        order = self.service.create_order("shop", 10_000)
+        self.assert_rejected(self.service.pay("a", "shop", 10_001, order), "order_mismatch")
+
+    def test_rejected_attempt_does_not_use_up_order(self):
+        order = self.service.create_order("shop", 10_000)
+        self.service.pay("a", "shop", 20_000, order)
+        self.assertEqual(self.service.pay("b", "shop", 10_000, order).status, "paid")
+
+    def test_two_orders_can_both_be_paid(self):
+        for key in "ab":
+            order = self.service.create_order("shop", 10_000)
+            self.assertEqual(self.service.pay(key, "shop", 10_000, order).status, "paid")
+
+    def test_order_does_not_bypass_allowlist(self):
+        order = self.service.create_order("attacker", 10_000)
+        self.assert_rejected(self.service.pay("a", "attacker", 10_000, order), "payee_not_allowed")
+
+    def test_two_pending_approvals_pay_once(self):
+        order = self.service.create_order("shop", 40_000)
+        first = self.service.pay("a", "shop", 40_000, order)
+        second = self.service.pay("b", "shop", 40_000, order)
+        self.assertEqual(self.service.approve(first.approval_id).status, "paid")
+        self.assert_rejected(self.service.approve(second.approval_id), "order_already_paid")
+
+
 if __name__ == "__main__":
     unittest.main()
